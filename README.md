@@ -119,7 +119,7 @@ same paths**.
 
    ```yaml
    environment:
-     DOCKER_MODS: crisidev/tentacle:worker-2.2.1
+     DOCKER_MODS: crisidev/tentacle:worker-2.2.2
      TENTACLE_BROKER_URL: wss://jellyfin.lan:8097
      TENTACLE_BROKER_FINGERPRINT: "AB:CD:...:EF"
      TENTACLE_TOKEN_FILE: /run/secrets/tentacle-token

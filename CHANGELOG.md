@@ -3,6 +3,21 @@
 Every artifact (the plugin, the `tentacle` binary and the worker mod image) shares one
 version. The plugin's own changelog in `build.yaml` carries the latest entry.
 
+## 2.2.2
+
+- Cross-vendor transcoding and trickplay take **HDR** sources (HDR10, HDR10+, HLG) to an
+  AMD tentacle whose GPU tone-maps them the way Jellyfin does: the agent runs Jellyfin's
+  Vulkan pipeline (VAAPI decoding, Vulkan through DRM, libplacebo) on a generated HDR10
+  sample at start, and reports it (`tonemap:vulkan` in `tentacle_node_capability` and in
+  its GPU log line). Jellyfin then builds the job with tone-mapping on, as the server has
+  it (its VPP tone-mapping included). Tested on AMD Van Gogh and Renoir: thumbnails and
+  transcodes of a 4K HDR10 film look like the server's. SDR jobs are built as before.
+- Any other HDR stays on the server's vendor, for trickplay too: no tentacle is picked
+  for it, so it no longer counts as `skipped:hdr` either. Before, HDR trickplay was
+  rebuilt for AMD without tone-mapping, only labelling the frames BT.709, so the
+  thumbnails came out washed out.
+- An agent of this version reports the new GPU field to an older server, which ignores it.
+
 ## 2.2.1
 
 - New metric `tentacle_cross_vendor_mode{mode}`: the cross-vendor mode in effect (its own
