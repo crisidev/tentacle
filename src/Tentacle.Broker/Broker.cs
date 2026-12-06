@@ -253,9 +253,12 @@ public sealed partial class Broker
         var rebuiltFor = note is { Shadow: false, Vendor.Length: > 0 } ? note.Vendor : null;
         var foreign = rebuiltFor is not null || Scheduler.IsForeignJob(analysis, serverVendor);
         var strict = (!Options.LocalFallback && mode == PlacementMode.Active) || foreign;
+        // A rebuild that opens Vulkan (HDR tone-mapping) only runs where Vulkan was proven.
+        var vulkan = Hardware.OpensVulkan(request.Args);
         IReadOnlyCollection<TentacleNode> Eligible() => foreign && note is { Shadow: false } pinned
-            ? Nodes.Nodes.Where(n => string.Equals(n.Name, pinned.Node, StringComparison.Ordinal)
-                || (n.Gpu is { } g && string.Equals(g.Vendor, pinned.Vendor, StringComparison.Ordinal) && string.Equals(g.Device, pinned.Device, StringComparison.Ordinal))).ToArray()
+            ? Nodes.Nodes.Where(n => (string.Equals(n.Name, pinned.Node, StringComparison.Ordinal)
+                || (n.Gpu is { } g && string.Equals(g.Vendor, pinned.Vendor, StringComparison.Ordinal) && string.Equals(g.Device, pinned.Device, StringComparison.Ordinal)))
+                && (!vulkan || n.Gpu is { VulkanTonemapping: true })).ToArray()
             : Nodes.Nodes;
         if (note is { Shadow: false } && !request.Args.SequenceEqual(note.Argv, StringComparer.Ordinal))
         {

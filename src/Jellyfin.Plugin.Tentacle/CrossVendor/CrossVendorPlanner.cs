@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using Jellyfin.Data.Enums;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Streaming;
@@ -61,7 +62,11 @@ public sealed partial class CrossVendorPlanner
 
         var analysis = ArgvAnalysis.Analyze("ffmpeg", ProcessArguments.Split(original), "/");
         var codec = state.ActualOutputVideoCodec;
-        var node = broker.PlanCrossVendor(analysis, n => n.Gpu is { } gpu && WorkerEncodingOptions.TypeOf(gpu) is not null && WorkerEncodingOptions.CanEncode(gpu, codec));
+        var stream = state.VideoStream;
+        var hdr = stream.VideoRange != VideoRange.SDR;
+
+        // HDR only goes to a GPU that tone-maps it as the server does.
+        var node = broker.PlanCrossVendor(analysis, n => n.Gpu is { } gpu && WorkerEncodingOptions.TypeOf(gpu) is not null && WorkerEncodingOptions.CanEncode(gpu, codec) && WorkerEncodingOptions.RangeFits(stream, gpu));
         if (node?.Gpu is not { } target)
         {
             return null;
@@ -71,8 +76,8 @@ public sealed partial class CrossVendorPlanner
         RebuildResult result;
         try
         {
-            var workerOptions = WorkerEncodingOptions.For(serverOptions, target)!;
-            result = CommandRebuilder.Rebuild(_services.GetRequiredService<EncodingHelper>(), serverOptions, HelperFor(target), workerOptions, state, original, type);
+            var workerOptions = WorkerEncodingOptions.For(serverOptions, target, tonemap: hdr)!;
+            result = CommandRebuilder.Rebuild(_services.GetRequiredService<EncodingHelper>(), serverOptions, HelperFor(target, hdr), workerOptions, state, original, type, hdr: WorkerEncodingOptions.RangeFits(stream, target));
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -129,15 +134,24 @@ public sealed partial class CrossVendorPlanner
                 return;
             }
 
+            // HDR only goes to a GPU that tone-maps it as the server does.
             var analysis = ArgvAnalysis.Analyze("ffmpeg", ProcessArguments.Split(server[0]), "/");
-            node = broker.PlanCrossVendor(analysis, n => n.Gpu is { } gpu && WorkerEncodingOptions.TypeOf(gpu) is not null);
+            node = broker.PlanCrossVendor(analysis, n => n.Gpu is { } gpu && WorkerEncodingOptions.TypeOf(gpu) is not null && TrickplayCommand.WhyNotRebuilt(request, gpu) is null);
             if (node?.Gpu is not { } target)
             {
                 return;
             }
 
-            var workerOptions = WorkerEncodingOptions.For(serverOptions, target)!;
-            var worker = TrickplayCommand.Build(HelperFor(target), workerOptions, encoderVersion, threads, temp, request);
+            if (TrickplayCommand.WhyNotRebuilt(request, target) is { } why)
+            {
+                LogTrickplaySkipped(node.Name, "skipped:" + why);
+                broker.Metrics.CrossVendor(node.Name, "skipped:" + why, "Trickplay");
+                return;
+            }
+
+            var hdr = TrickplayCommand.IsHdr(request);
+            var workerOptions = WorkerEncodingOptions.For(serverOptions, target, tonemap: hdr)!;
+            var worker = TrickplayCommand.Build(HelperFor(target, hdr), workerOptions, encoderVersion, threads, temp, request);
             var outcome = worker.Count == server.Count ? null : "skipped:shape";
             var attempts = new List<TrickplayAttempt>(server.Count);
             for (var i = 0; outcome is null && i < server.Count; i++)
@@ -202,9 +216,13 @@ public sealed partial class CrossVendorPlanner
         return second < 0 ? outcome : outcome[..second];
     }
 
-    private EncodingHelper HelperFor(GpuInfo gpu)
-        => _helpers.GetOrAdd($"{gpu.Vendor}|{gpu.Api}|{gpu.Device}", _ =>
-            ActivatorUtilities.CreateInstance<EncodingHelper>(_services, new WorkerMediaEncoder(_services.GetRequiredService<IMediaEncoder>(), gpu)));
+    // One helper per GPU, and per whether it builds an HDR job to tone-map there (Vulkan).
+    private EncodingHelper HelperFor(GpuInfo gpu, bool tonemap)
+    {
+        var vulkan = tonemap && WorkerEncodingOptions.CanTonemap(gpu);
+        return _helpers.GetOrAdd($"{gpu.Vendor}|{gpu.Api}|{gpu.Device}|{(vulkan ? "vulkan" : "plain")}", _ =>
+            ActivatorUtilities.CreateInstance<EncodingHelper>(_services, new WorkerMediaEncoder(_services.GetRequiredService<IMediaEncoder>(), gpu, vulkan)));
+    }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Tentacle: transcode rebuilt for {Node} ({Reason}): {What}")]
     private partial void LogRebuilt(string node, string reason, string what);

@@ -34,6 +34,15 @@ public sealed class GpuInfo : IValidated
     /// <summary>Gets or sets what it proved it can do: encode:h264, decode:hevc10... (see <see cref="Hardware.Capabilities"/>).</summary>
     public string[] Capabilities { get; set; } = [];
 
+    /// <summary>
+    /// Gets or sets a value indicating whether it proved Jellyfin's Vulkan HDR tone-mapping
+    /// pipeline: VAAPI decoding of HDR10, frames shared with Vulkan through DRM, libplacebo
+    /// tone-mapping to BT.709 and back (<see cref="Hardware.VulkanTonemapProbe"/>). A field of
+    /// its own, not a capability: a server that does not know it ignores it, where an
+    /// unknown capability would make it drop the GPU.
+    /// </summary>
+    public bool VulkanTonemapping { get; set; }
+
     /// <summary>Gets or sets why a probe failed, when one did (a missing driver, a permission).</summary>
     public string Detail { get; set; } = string.Empty;
 
@@ -340,6 +349,60 @@ public static partial class Hardware
         return hwaccel is null
             ? null
             : ["-hide_banner", "-v", "error", .. hwaccel, "-i", sample, "-vf", "hwdownload,format=nv12|p010le", "-f", "null", "-"];
+    }
+
+    /// <summary>
+    /// A software encode of a short HDR10 sample (HEVC 10-bit, BT.2020, PQ), for the Vulkan
+    /// tone-mapping probe to read.
+    /// </summary>
+    /// <param name="file">Where to write it (.mkv).</param>
+    /// <returns>The arguments.</returns>
+    public static string[] Hdr10SampleArgs(string file) =>
+    [
+        "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=10:d=1",
+        "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
+        "-x265-params", "log-level=error:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+        "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", file,
+    ];
+
+    /// <summary>
+    /// Jellyfin's AMD tone-mapping pipeline on an HDR10 sample, as it builds it for a VAAPI
+    /// device whose frames Vulkan can map: a DRM device with VAAPI and Vulkan derived from
+    /// it, VAAPI decoding, the frames mapped to Vulkan, libplacebo tone-mapping to BT.709,
+    /// mapped back to VAAPI, then downloaded (so nothing falls back to software unseen).
+    /// </summary>
+    /// <param name="device">The render node.</param>
+    /// <param name="sample">The HDR10 sample (<see cref="Hdr10SampleArgs"/>).</param>
+    /// <returns>The arguments.</returns>
+    public static string[] VulkanTonemapProbe(string device, string sample) =>
+    [
+        "-hide_banner", "-v", "error",
+        "-init_hw_device", $"drm=dr:{device}", "-init_hw_device", "vaapi=va@dr", "-init_hw_device", "vulkan=vk@dr", "-filter_hw_device", "vk",
+        "-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi", "-i", sample,
+        "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,hwmap=derive_device=drm,format=drm_prime,"
+            + "libplacebo=upscaler=none:downscaler=none:w=320:h=180:format=bgra:tonemapping=bt.2390:peak_detect=0:color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=pc,"
+            + "format=vulkan,hwmap=derive_device=vaapi,format=vaapi,scale_vaapi=format=nv12,hwdownload,format=nv12",
+        "-f", "null", "-",
+    ];
+
+    /// <summary>
+    /// Whether a command line opens a Vulkan device (<c>-init_hw_device vulkan=...</c>): one
+    /// rebuilt that way runs only on a GPU that proved <see cref="GpuInfo.VulkanTonemapping"/>.
+    /// </summary>
+    /// <param name="args">The arguments.</param>
+    /// <returns>True if it does.</returns>
+    public static bool OpensVulkan(IReadOnlyList<string> args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        for (var i = 0; i + 1 < args.Count; i++)
+        {
+            if (args[i] == "-init_hw_device" && args[i + 1].StartsWith("vulkan", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

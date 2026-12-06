@@ -114,8 +114,11 @@ public static partial class CommandRebuilder
     /// <param name="state">The job's state, as Jellyfin built the command line from it.</param>
     /// <param name="original">The arguments Jellyfin built.</param>
     /// <param name="type">The job's type.</param>
+    /// <param name="hdr">Whether an HDR source may be rebuilt: the tentacle's GPU tone-maps it
+    /// (<see cref="WorkerEncodingOptions.RangeFits"/>), and <paramref name="worker"/> and
+    /// <paramref name="workerOptions"/> were made to (<c>tonemap</c>).</param>
     /// <returns>The result.</returns>
-    public static RebuildResult Rebuild(EncodingHelper server, EncodingOptions serverOptions, EncodingHelper worker, EncodingOptions workerOptions, StreamState state, string original, TranscodingJobType type)
+    public static RebuildResult Rebuild(EncodingHelper server, EncodingOptions serverOptions, EncodingHelper worker, EncodingOptions workerOptions, StreamState state, string original, TranscodingJobType type, bool hdr = false)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(worker);
@@ -126,9 +129,9 @@ public static partial class CommandRebuilder
             return RebuildResult.Skipped("no-video");
         }
 
-        if (state.VideoStream.VideoRange != VideoRange.SDR)
+        if (state.VideoStream.VideoRange != VideoRange.SDR && !hdr)
         {
-            // Tonemapping takes other filters (OpenCL, Vulkan) per vendor: not rebuilt.
+            // Tone-mapping takes other filters per vendor: only for a GPU that proved its own.
             return RebuildResult.Skipped("hdr");
         }
 

@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
+using Tentacle.Protocol;
 using EncodingOptions = MediaBrowser.Model.Configuration.EncodingOptions;
 
 namespace Jellyfin.Plugin.Tentacle.CrossVendor;
@@ -22,6 +24,32 @@ public static class TrickplayCommand
     /// The output directory name standing for the GUID Jellyfin picks when it starts the job.
     /// </summary>
     public const string OutputPlaceholder = "00000000000000000000000000000000";
+
+    /// <summary>
+    /// Why a trickplay extraction is not rebuilt for a tentacle's GPU, or null when it may
+    /// be. An HDR source is only for a GPU that tone-maps it as the server does
+    /// (<see cref="WorkerEncodingOptions.RangeFits"/>): otherwise the rebuild would only
+    /// label the frames BT.709, and the thumbnails would come out washed out.
+    /// </summary>
+    /// <param name="request">What Jellyfin was asked to extract.</param>
+    /// <param name="gpu">The tentacle's GPU.</param>
+    /// <returns>hdr, or null.</returns>
+    public static string? WhyNotRebuilt(TrickplayRequest request, GpuInfo gpu)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return WorkerEncodingOptions.RangeFits(request.ImageStream, gpu) ? null : "hdr";
+    }
+
+    /// <summary>
+    /// Whether a trickplay extraction is of an HDR source (built to tone-map on the tentacle).
+    /// </summary>
+    /// <param name="request">What Jellyfin was asked to extract.</param>
+    /// <returns>True for HDR.</returns>
+    public static bool IsHdr(TrickplayRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return request.ImageStream.VideoRange != VideoRange.SDR;
+    }
 
     /// <summary>
     /// The command lines Jellyfin would start for one trickplay extraction, in the order it

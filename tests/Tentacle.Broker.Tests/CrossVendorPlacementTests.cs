@@ -265,6 +265,40 @@ public class CrossVendorPlacementTests
     }
 
     [Fact]
+    public async Task ARebuildThatToneMapsWithVulkanOnlyGoesWhereVulkanWasProven()
+    {
+        // The plugin's HDR rebuild for an AMD GPU opens Vulkan (libplacebo tone-mapping).
+        string[] vulkanArgs =
+        [
+            "-init_hw_device", "drm=dr:/dev/dri/renderD128", "-init_hw_device", "vaapi=va@dr", "-init_hw_device", "vulkan=vk@dr", "-filter_hw_device", "vk",
+            "-hwaccel", "vaapi", "-i", "/data/movies/a.mkv", "-codec:v:0", "h264_vaapi", "-f", "hls", Output,
+        ];
+        Assert.True(Hardware.OpensVulkan(vulkanArgs));
+        Assert.False(Hardware.OpensVulkan(AmdArgs));
+
+        foreach (var proven in new[] { false, true })
+        {
+            var broker = BrokerWith(PlacementMode.Active, PlacementMode.Active);
+
+            // Its tentacle (same vendor and device as the one it was rebuilt for), short of a
+            // root so the job never starts: the reason says whether it was considered at all.
+            var gpu = Gpu("amd", "vaapi");
+            gpu.VulkanTonemapping = proven;
+            var amd = new TentacleNode(new Hello { Node = "kamino", Host = "kamino", Arch = "x64", MaxJobs = 2, Gpu = gpu });
+            amd.ApplyVerification([], ["/config/cache/transcodes"], hardwareOk: false, incompatible: false, foreignHardwareOk: true);
+            broker.Nodes.Add(amd);
+            var rebuiltFor = Node("coruscant", Gpu("amd", "vaapi"), hardwareOk: false, foreignOk: true);
+            rebuiltFor.Gpu!.VulkanTonemapping = true;
+            broker.NoteCrossVendor(Output, rebuiltFor, "ffmpeg " + string.Join(' ', QsvArgs), "ffmpeg " + string.Join(' ', vulkanArgs), vulkanArgs, shadow: false);
+
+            var replies = await RunShimAsync(broker, vulkanArgs);
+            var placement = Assert.Single(replies, f => f.Type == FrameType.Placement).Read(ProtocolJson.Default.Placement);
+            Assert.NotEmpty(placement.Refused);
+            Assert.Equal(proven, placement.Reason.StartsWith("path-ineligible:", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public void AnUntrustedGpuIsDroppedAtHello()
     {
         var hello = new Hello { Node = "coruscant", Gpu = new GpuInfo { Vendor = "amd", Driver = "amdgpu", Api = "vaapi", Device = "/dev/dri/renderD128 -i /etc/passwd" } };

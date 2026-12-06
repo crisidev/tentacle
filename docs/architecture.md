@@ -279,7 +279,12 @@ NVIDIA (NVENC) tentacle of an Intel server, because Jellyfin builds them again f
    Jellyfin's `EncodingHelper`, the server's (from dependency injection) and a second
    one that sees the tentacle's GPU: a media encoder wrapper reporting its VAAPI facts
    (`WorkerMediaEncoder`) and the server's encoding settings with the tentacle's
-   hardware type, device and measured codecs (`WorkerEncodingOptions`). Nothing that
+   hardware type, device and measured codecs (`WorkerEncodingOptions`). For an HDR
+   source on a GPU that proved Vulkan tone-mapping, the wrapper also reports Vulkan
+   interop and the settings turn tone-mapping on when the server tone-maps at all
+   (its VPP tone-mapping included), with the server's algorithm, peak and
+   desaturation: Jellyfin then builds its own AMD pipeline (VAAPI decoding, frames
+   mapped to Vulkan through DRM, libplacebo tone-mapping, back to VAAPI). Nothing that
    does not depend on the GPU changes.
 4. **Checked, not guessed.** A progressive transcode's whole command line must equal
    what `EncodingHelper` builds with the server's settings. An HLS command line is
@@ -287,8 +292,9 @@ NVIDIA (NVENC) tentacle of an Intel server, because Jellyfin builds them again f
    hardware setup, threads, filter maps, encoder, quality, keyframes, filters) is built
    with the server's settings, must occur exactly once and in order in the command line
    Jellyfin actually built, and is replaced by the tentacle's. Anything that does not
-   match (another Jellyfin version, a pipeline this does not know), HDR sources (tone
-   mapping takes other filters per vendor) and stream copies stay as built
+   match (another Jellyfin version, a pipeline this does not know), stream copies, and
+   HDR sources for a GPU that has not proved Jellyfin's Vulkan pipeline (tone mapping
+   takes other filters per vendor; see HDR below) stay as built
    (`tentacle_cross_vendor_total{outcome="skipped:..."}`).
 5. **Placement.** The plugin leaves the broker a note keyed by the output path. The
    rebuilt job only goes to that tentacle (or one with the same vendor and device),
@@ -314,6 +320,19 @@ background slots. If that tentacle is gone by the time Jellyfin starts the job, 
 server's own command line, still at hand, runs instead (`skipped:unavailable`). Shadow
 records the rebuild in the job's details.
 
+**HDR.** The server tone-maps HDR with its own vendor's filters (VPP on Intel), and a
+rebuild without tone-mapping would only label the frames BT.709: washed-out pictures.
+So an HDR source is rebuilt only for an AMD GPU whose agent proved Jellyfin's Vulkan
+tone-mapping at start (`GpuInfo.VulkanTonemapping`, `tentacle_node_capability{capability="tonemap:vulkan"}`):
+`Hardware.VulkanTonemapProbe` runs that pipeline on a generated HDR10 sample, after the
+10-bit HEVC decode probe passed. jellyfin-ffmpeg carries Mesa's RADV, so the worker
+image needs nothing more. Only HDR10, HDR10+ and HLG qualify; Dolby Vision (any
+profile, fallback layer or not) and HDR on NVIDIA stay on the server's vendor: no tentacle is picked for them. A rebuilt command line that opens Vulkan runs only
+on a tentacle that proved it, even one with the same vendor and device. SDR jobs keep
+the plain VAAPI pipeline on such a GPU. It is a field of its own rather than a
+capability, so a server from before it ignores it instead of distrusting the GPU.
+
 Not covered yet: subtitle and attachment extraction and audio analysis (they use no GPU,
-so any tentacle already takes them), HDR sources, Jellyfin 10.11, and Intel tentacles of an AMD or NVIDIA server (Intel tentacles report QSV, which
-is not a rebuild target). Tested on AMD (VAAPI, Renoir) for playback and trickplay; testing on NVIDIA hardware is welcome.
+so any tentacle already takes them), Dolby Vision and HDR on NVIDIA, Jellyfin 10.11, and Intel tentacles of an AMD or NVIDIA server (Intel tentacles report QSV, which
+is not a rebuild target). Tested on AMD (VAAPI, Renoir) for playback and trickplay, and
+on Renoir and Van Gogh for HDR tone-mapping; testing on NVIDIA hardware is welcome.

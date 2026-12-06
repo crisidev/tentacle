@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Extensions.Logging;
+using Tentacle.Protocol;
 
 namespace Tentacle.Broker;
 
@@ -108,9 +109,11 @@ public sealed partial class Broker
         var output = args[^1];
         var rebuilt = note.Rebuilt.Take(note.Rebuilt.Count - 1).Append(output).ToArray();
         var shadow = note.Shadow || CrossVendorMode != PlacementMode.Active;
-        if (!shadow && Nodes.Find(note.Node) is not { IsSchedulable: true, ForeignHardwareOk: true })
+        if (!shadow && (Nodes.Find(note.Node) is not { IsSchedulable: true, ForeignHardwareOk: true } node
+            || (Hardware.OpensVulkan(rebuilt) && node.Gpu is not { VulkanTonemapping: true })))
         {
-            // Placed when Jellyfin asked for it; gone or unproven by the time it starts.
+            // Placed when Jellyfin asked for it; gone or unproven by the time it starts (or,
+            // for a rebuild that tone-maps with Vulkan, back without that proof).
             // Unlike a transcode, the server's own command line is still at hand: run that.
             LogTrickplayUnavailable(note.Node);
             Metrics.CrossVendor(note.Node, "skipped:unavailable", "Trickplay");

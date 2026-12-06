@@ -17,7 +17,7 @@ Tentacle's metrics are in Jellyfin's own `/metrics` (enable `EnableMetrics` in
 | `tentacle_node_slots`, `tentacle_node_slots_used` | node, class | |
 | `tentacle_node_check` | node, check, required | Each verification check, 1 = passed. A check that does not apply is left out: the server's hardware test on a tentacle with no GPU or another vendor's (the plugin's page shows it as not tested). |
 | `tentacle_node_info` | node, versions, host, arch, GPU | |
-| `tentacle_node_capability` | node, capability | Measured encodes and decodes. |
+| `tentacle_node_capability` | node, capability | Measured encodes and decodes, and `tonemap:vulkan`: Jellyfin's HDR tone-mapping pipeline for AMD (VAAPI, Vulkan, libplacebo) ran on it, so HDR jobs may be rebuilt for it. |
 | `tentacle_server_info` | name, role | The server's name (`node="local"` elsewhere) and role. |
 | `tentacle_broker_up`, `tentacle_placement_mode` | mode | |
 | `tentacle_cross_vendor_mode` | mode | The cross-vendor mode in effect: its own setting, never further than `tentacle_placement_mode`. |

@@ -86,7 +86,8 @@ public static class GpuProbe
         var dec = gpu.Capabilities.Where(c => c.StartsWith("decode:", StringComparison.Ordinal)).Select(c => c[7..]);
         var model = gpu.Model.Length > 0 ? $" \"{gpu.Model}\"" : string.Empty;
         var detail = gpu.Detail.Length > 0 ? $" ({gpu.Detail})" : string.Empty;
-        return $"{gpu.Device}: {gpu.Vendor} {gpu.PciId} {gpu.Driver}{model}, api {gpu.Api}, encode [{string.Join(' ', enc)}], decode [{string.Join(' ', dec)}]{detail}";
+        var tonemap = gpu.VulkanTonemapping ? ", HDR tone-mapping [vulkan]" : string.Empty;
+        return $"{gpu.Device}: {gpu.Vendor} {gpu.PciId} {gpu.Driver}{model}, api {gpu.Api}, encode [{string.Join(' ', enc)}], decode [{string.Join(' ', dec)}]{tonemap}{detail}";
     }
 
     /// <summary>
@@ -206,6 +207,15 @@ public static class GpuProbe
                 {
                     found.Add("decode:" + codec);
                 }
+            }
+
+            // HDR tone-mapping, the way Jellyfin does it on AMD: needs VAAPI decoding of
+            // 10-bit HEVC, then Vulkan (Mesa's RADV, which jellyfin-ffmpeg carries).
+            if (gpu.Api == "vaapi" && found.Contains("decode:hevc10"))
+            {
+                var hdr = Path.Combine(dir, "hdr10.mkv");
+                gpu.VulkanTonemapping = (await RunAsync(ffmpeg, Hardware.Hdr10SampleArgs(hdr), stop).ConfigureAwait(false)).Ok
+                    && await ProbeAsync(ffmpeg, Hardware.VulkanTonemapProbe(gpu.Device, hdr), stop).ConfigureAwait(false);
             }
         }
         finally
