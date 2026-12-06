@@ -40,6 +40,17 @@ public class TrickplayRebuildTests
         Capabilities = ["encode:h264", "encode:hevc", "encode:hevc10", "decode:h264", "decode:hevc", "decode:hevc10", "decode:vp9"],
     };
 
+    // The same GPU, with Jellyfin's Vulkan tone-mapping pipeline proven by its agent.
+    private static readonly GpuInfo AmdVulkan = new()
+    {
+        Device = "/dev/dri/renderD128",
+        Vendor = Hardware.Amd,
+        Driver = "amdgpu",
+        Api = "vaapi",
+        Capabilities = ["encode:h264", "encode:hevc", "encode:hevc10", "decode:h264", "decode:hevc", "decode:hevc10", "decode:vp9"],
+        VulkanTonemapping = true,
+    };
+
     private static readonly GpuInfo Nvidia = new()
     {
         Device = "/dev/nvidia0",
@@ -85,22 +96,23 @@ public class TrickplayRebuildTests
     }
 
     // Trickplay as the server above asks for it: 320 px every 10 s, quality 4, one thread.
-    private static TrickplayRequest Request(string path, int width = 1920, int height = 1080, float rate = 23.976f, bool keyFramesOnly = false)
+    private static TrickplayRequest Request(string path, int width = 1920, int height = 1080, float rate = 23.976f, bool keyFramesOnly = false, bool hdr10 = false)
     {
         var video = new MediaStream
         {
             Type = MediaStreamType.Video,
             Index = 0,
-            Codec = "h264",
+            Codec = hdr10 ? "hevc" : "h264",
+            Profile = hdr10 ? "Main 10" : null,
             Width = width,
             Height = height,
-            PixelFormat = "yuv420p",
-            BitDepth = 8,
+            PixelFormat = hdr10 ? "yuv420p10le" : "yuv420p",
+            BitDepth = hdr10 ? 10 : 8,
             AverageFrameRate = rate,
             RealFrameRate = rate,
-            ColorPrimaries = "bt709",
-            ColorTransfer = "bt709",
-            ColorSpace = "bt709",
+            ColorPrimaries = hdr10 ? "bt2020" : "bt709",
+            ColorTransfer = hdr10 ? "smpte2084" : "bt709",
+            ColorSpace = hdr10 ? "bt2020nc" : "bt709",
             IsDefault = true,
         };
         var media = new MediaSourceInfo
@@ -123,10 +135,12 @@ public class TrickplayRebuildTests
 
     private static string Server(TrickplayRequest request) => Assert.Single(TrickplayCommand.Build(Helper(ServerEncoder()), ServerOptions(), Ffmpeg, 2, Temp, request));
 
-    private static (string Command, EncodingOptions Options) Worker(GpuInfo gpu, TrickplayRequest request)
+    // Built the way the planner builds it: to tone-map there when the source is HDR.
+    private static (string Command, EncodingOptions Options) Worker(GpuInfo gpu, TrickplayRequest request, EncodingOptions? server = null)
     {
-        var options = WorkerEncodingOptions.For(ServerOptions(), gpu)!;
-        var built = Assert.Single(TrickplayCommand.Build(Helper(new WorkerMediaEncoder(ServerEncoder(), gpu)), options, Ffmpeg, 2, Temp, request));
+        var hdr = TrickplayCommand.IsHdr(request);
+        var options = WorkerEncodingOptions.For(server ?? ServerOptions(), gpu, tonemap: hdr)!;
+        var built = Assert.Single(TrickplayCommand.Build(Helper(new WorkerMediaEncoder(ServerEncoder(), gpu, tonemap: hdr)), options, Ffmpeg, 2, Temp, request));
         return (CommandRebuilder.PinVaapiDevice(built, options), options);
     }
 
@@ -156,6 +170,56 @@ public class TrickplayRebuildTests
         Assert.DoesNotContain("qsv", rebuilt, StringComparison.Ordinal);
         Assert.DoesNotContain("iHD", rebuilt, StringComparison.Ordinal);
         AssertSafe(Server(request), rebuilt, Amd);
+    }
+
+    [Fact]
+    public void AnHdrFilmIsNotRebuiltForAGpuThatDoesNotToneMap()
+    {
+        // The server tone-maps HDR10 to BT.709 (VPP on Intel); without Vulkan the AMD
+        // rebuild has no tone-mapping and only relabels the frames BT.709, so its
+        // thumbnails would come out washed out. HDR trickplay stays on the server.
+        var request = Request("/data/movies/Test (2026)/Test (2026).mkv", 3840, 2160, hdr10: true);
+        Assert.Contains("tonemap_vaapi=", Server(request), StringComparison.Ordinal);
+        Assert.DoesNotContain("tonemap", Worker(Amd, request).Command, StringComparison.Ordinal);
+        Assert.Equal("hdr", TrickplayCommand.WhyNotRebuilt(request, Amd));
+        Assert.Equal("hdr", TrickplayCommand.WhyNotRebuilt(request, Nvidia));
+        Assert.Null(TrickplayCommand.WhyNotRebuilt(Request("/data/movies/Test (2026)/Test (2026).mkv"), Amd));
+    }
+
+    [Fact]
+    public void AnHdrFilmIsToneMappedWithVulkanOnAGpuThatProvedIt()
+    {
+        // Jellyfin's own AMD pipeline: VAAPI decoding, the frames mapped to Vulkan through
+        // DRM, libplacebo tone-mapping with the server's algorithm and peak, then back.
+        var request = Request("/data/movies/Test (2026)/Test (2026).mkv", 3840, 2160, hdr10: true);
+        Assert.Null(TrickplayCommand.WhyNotRebuilt(request, AmdVulkan));
+        var (rebuilt, options) = Worker(AmdVulkan, request);
+        Assert.True(options.EnableTonemapping);
+        Assert.Contains("-init_hw_device drm=dr:/dev/dri/renderD128 -init_hw_device vaapi=va@dr -init_hw_device vulkan=vk@dr -filter_hw_device vk -hwaccel vaapi", rebuilt, StringComparison.Ordinal);
+        Assert.Contains("libplacebo=", rebuilt, StringComparison.Ordinal);
+        Assert.Contains("tonemapping=bt.2390", rebuilt, StringComparison.Ordinal);
+        Assert.Contains("color_primaries=bt709:color_trc=bt709:colorspace=bt709", rebuilt, StringComparison.Ordinal);
+        Assert.True(Hardware.OpensVulkan(ProcessArguments.Split(rebuilt)));
+        AssertSafe(Server(request), rebuilt, AmdVulkan);
+    }
+
+    [Fact]
+    public void AnSdrFilmKeepsThePlainVaapiPipelineOnAGpuWithVulkan()
+    {
+        var request = Request("/data/movies/Test (2026)/Test (2026).mkv");
+        Assert.Equal(Worker(Amd, request).Command, Worker(AmdVulkan, request).Command);
+        Assert.False(Hardware.OpensVulkan(ProcessArguments.Split(Worker(AmdVulkan, request).Command)));
+    }
+
+    [Fact]
+    public void AServerThatDoesNotToneMapGetsNoToneMappingThereEither()
+    {
+        var server = ServerOptions();
+        server.EnableVppTonemapping = false;
+        var request = Request("/data/movies/Test (2026)/Test (2026).mkv", 3840, 2160, hdr10: true);
+        var (rebuilt, options) = Worker(AmdVulkan, request, server);
+        Assert.False(options.EnableTonemapping);
+        Assert.DoesNotContain("tonemapping=", rebuilt, StringComparison.Ordinal);
     }
 
     [Fact]

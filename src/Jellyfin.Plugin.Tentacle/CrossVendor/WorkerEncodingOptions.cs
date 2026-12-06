@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using Jellyfin.Data.Enums;
 using MediaBrowser.Model.Entities;
 using Tentacle.Protocol;
 using EncodingOptions = MediaBrowser.Model.Configuration.EncodingOptions;
@@ -60,12 +61,42 @@ public static class WorkerEncodingOptions
     }
 
     /// <summary>
+    /// Whether a tentacle's GPU tone-maps HDR the way Jellyfin does on it: an AMD GPU
+    /// (VAAPI) whose agent proved the Vulkan pipeline.
+    /// </summary>
+    /// <param name="gpu">The tentacle's GPU.</param>
+    /// <returns>True if it does.</returns>
+    public static bool CanTonemap(GpuInfo gpu)
+    {
+        ArgumentNullException.ThrowIfNull(gpu);
+        return gpu.VulkanTonemapping && TypeOf(gpu) == HardwareAccelerationType.vaapi && string.Equals(gpu.Vendor, Hardware.Amd, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whether a job from this video stream may be rebuilt for a tentacle's GPU as far as
+    /// its dynamic range goes: SDR always; HDR10, HDR10+ and HLG when the GPU tone-maps
+    /// (<see cref="CanTonemap"/>). Dolby Vision without such a fallback layer, and anything
+    /// unknown, stays on the server.
+    /// </summary>
+    /// <param name="stream">The video stream.</param>
+    /// <param name="gpu">The tentacle's GPU.</param>
+    /// <returns>True if it may.</returns>
+    public static bool RangeFits(MediaStream stream, GpuInfo gpu)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(gpu);
+        return stream.VideoRange == VideoRange.SDR
+            || (stream.VideoRangeType is VideoRangeType.HDR10 or VideoRangeType.HDR10Plus or VideoRangeType.HLG && CanTonemap(gpu));
+    }
+
+    /// <summary>
     /// Builds the settings for a tentacle's GPU from the server's.
     /// </summary>
     /// <param name="server">The server's encoding settings.</param>
     /// <param name="gpu">The tentacle's GPU.</param>
+    /// <param name="tonemap">Whether they are for an HDR job to tone-map there (<see cref="CanTonemap"/>).</param>
     /// <returns>The settings, or null for a GPU Tentacle cannot drive.</returns>
-    public static EncodingOptions? For(EncodingOptions server, GpuInfo gpu)
+    public static EncodingOptions? For(EncodingOptions server, GpuInfo gpu, bool tonemap = false)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(gpu);
@@ -92,10 +123,13 @@ public static class WorkerEncodingOptions
         options.AllowHevcEncoding = server.AllowHevcEncoding && encode.Contains("hevc");
         options.AllowAv1Encoding = server.AllowAv1Encoding && encode.Contains("av1");
 
-        // Intel-only encoder modes, and tonemapping (HDR sources are not rebuilt).
+        // Intel-only encoder modes off. Tone-mapping as the server's when it tone-maps at all
+        // (Intel's VPP tone-mapping included): on the tentacle's GPU that is Jellyfin's own
+        // (Vulkan, with the server's algorithm, peak and desaturation), only for an HDR job
+        // on a GPU that proved it. Anything else is SDR, or HDR that is not rebuilt.
         options.EnableIntelLowPowerH264HwEncoder = false;
         options.EnableIntelLowPowerHevcHwEncoder = false;
-        options.EnableTonemapping = false;
+        options.EnableTonemapping = tonemap && CanTonemap(gpu) && (server.EnableTonemapping || server.EnableVppTonemapping);
         options.EnableVppTonemapping = false;
         options.EnableVideoToolboxTonemapping = false;
         return options;

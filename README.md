@@ -71,11 +71,13 @@ one.
 * **Hardware transcodes need a GPU of the same vendor as the server's** (Intel with
   Intel, NVIDIA with NVIDIA). Tentacles with another GPU, or none, still take
   everything else: remuxes, audio, subtitles, software encodes. With **cross-vendor
-  transcoding** (experimental, Jellyfin 12.1+, off by default), playback transcodes of
-  SDR sources and trickplay can also run on AMD (VAAPI) or NVIDIA (NVENC) tentacles of an
-  Intel server: Jellyfin builds them again for that GPU
-  ([how](docs/architecture.md#other-gpu-vendors-cross-vendor-transcoding)). HDR sources
-  still need the server's vendor, and the server must be the Intel one. On AMD, trickplay encodes its tiles on the CPU (AMD has no
+  transcoding** (experimental, Jellyfin 12.1+, off by default), playback transcodes and
+  trickplay can also run on AMD (VAAPI) or NVIDIA (NVENC) tentacles of an Intel server:
+  Jellyfin builds them again for that GPU
+  ([how](docs/architecture.md#other-gpu-vendors-cross-vendor-transcoding)). HDR10, HDR10+
+  and HLG sources go to an AMD tentacle only if its agent proved Jellyfin's Vulkan
+  tone-mapping there (`tonemap:vulkan`); other HDR (Dolby Vision in any form, any
+  HDR on NVIDIA) still needs the server's vendor. The server must be the Intel one. On AMD, trickplay encodes its tiles on the CPU (AMD has no
   VAAPI JPEG encoder), so it is slower there than on Intel.
 * Hardware transcoding is tested on Intel (QSV and VAAPI), and on AMD (VAAPI) as a
   cross-vendor tentacle of an Intel server. NVIDIA is detected but not yet tested for
@@ -159,8 +161,8 @@ Every setting is described in [docs/configuration.md](docs/configuration.md).
 * ✅ The server as a backup, a worker, or neither
 * 🧪 Hardware transcodes on any GPU vendor: Jellyfin builds each job for the GPU that
   runs it. Experimental for playback transcodes and trickplay from an Intel server,
-  tested on AMD ([how](docs/architecture.md#other-gpu-vendors-cross-vendor-transcoding));
-  HDR sources still need the server's vendor
+  tested on AMD ([how](docs/architecture.md#other-gpu-vendors-cross-vendor-transcoding)),
+  HDR tone-mapped with Vulkan on AMD
 * ✅ A Jellyfin plugin repository: the server needs no mod
 * 🌍 Worker weights measured automatically
 

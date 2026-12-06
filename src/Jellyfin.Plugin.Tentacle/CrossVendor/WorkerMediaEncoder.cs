@@ -12,25 +12,29 @@ namespace Jellyfin.Plugin.Tentacle.CrossVendor;
 /// encoders and filters) is the server's: the tentacle runs the same jellyfin-ffmpeg.
 /// </summary>
 /// <remarks>
-/// Vulkan interop is reported as unavailable: the agent does not measure it, and
-/// without it Jellyfin builds the plain VAAPI pipeline, which is the one tentacles'
-/// self-tests prove. HDR sources are not rebuilt, so the Vulkan and OpenCL tonemapping
-/// paths it would unlock are not needed.
+/// Vulkan interop is reported only to build an HDR job (<c>tonemap</c>) for a GPU whose
+/// agent proved Jellyfin's Vulkan tone-mapping pipeline on it
+/// (<see cref="GpuInfo.VulkanTonemapping"/>): Jellyfin then tone-maps there with
+/// libplacebo. Everything else gets the plain VAAPI pipeline, the one tentacles'
+/// self-tests prove, as before.
 /// </remarks>
 public sealed class WorkerMediaEncoder : MediaEncoderDecorator
 {
     private readonly GpuInfo _gpu;
+    private readonly bool _vulkan;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="WorkerMediaEncoder"/> class.
     /// </summary>
     /// <param name="inner">The server's media encoder.</param>
     /// <param name="gpu">The tentacle's GPU.</param>
-    public WorkerMediaEncoder(IMediaEncoder inner, GpuInfo gpu)
+    /// <param name="tonemap">Whether it builds an HDR job to tone-map there (Vulkan, when the GPU proved it).</param>
+    public WorkerMediaEncoder(IMediaEncoder inner, GpuInfo gpu, bool tonemap = false)
         : base(inner)
     {
         ArgumentNullException.ThrowIfNull(gpu);
         _gpu = gpu;
+        _vulkan = tonemap && WorkerEncodingOptions.CanTonemap(gpu);
     }
 
     /// <inheritdoc />
@@ -43,10 +47,10 @@ public sealed class WorkerMediaEncoder : MediaEncoderDecorator
     public override bool IsVaapiDeviceInteli965 => false;
 
     /// <inheritdoc />
-    public override bool IsVaapiDeviceSupportVulkanDrmModifier => false;
+    public override bool IsVaapiDeviceSupportVulkanDrmModifier => _vulkan;
 
     /// <inheritdoc />
-    public override bool IsVaapiDeviceSupportVulkanDrmInterop => false;
+    public override bool IsVaapiDeviceSupportVulkanDrmInterop => _vulkan;
 
     /// <inheritdoc />
     public override bool IsVideoToolboxAv1DecodeAvailable => false;

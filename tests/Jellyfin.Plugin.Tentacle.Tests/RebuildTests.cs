@@ -34,6 +34,17 @@ public class RebuildTests
         Capabilities = ["encode:h264", "encode:hevc", "encode:hevc10", "decode:h264", "decode:hevc", "decode:hevc10", "decode:vp9"],
     };
 
+    // The same GPU, with Jellyfin's Vulkan tone-mapping pipeline proven by its agent.
+    private static readonly GpuInfo AmdVulkan = new()
+    {
+        Device = "/dev/dri/renderD128",
+        Vendor = Hardware.Amd,
+        Driver = "amdgpu",
+        Api = "vaapi",
+        Capabilities = ["encode:h264", "encode:hevc", "encode:hevc10", "decode:h264", "decode:hevc", "decode:hevc10", "decode:vp9"],
+        VulkanTonemapping = true,
+    };
+
     private static readonly GpuInfo Nvidia = new()
     {
         Device = "/dev/nvidia0",
@@ -97,9 +108,9 @@ public class RebuildTests
                     Width = 1920,
                     Height = 1080,
                     BitRate = 8_000_000,
-                    PixelFormat = "yuv420p",
-                    BitDepth = 8,
-                    Profile = "Main",
+                    PixelFormat = colorTransfer == "bt709" ? "yuv420p" : "yuv420p10le",
+                    BitDepth = colorTransfer == "bt709" ? 8 : 10,
+                    Profile = colorTransfer == "bt709" ? "Main" : "Main 10",
                     Level = 120,
                     IsDefault = true,
                     AverageFrameRate = 23.976f,
@@ -163,7 +174,10 @@ public class RebuildTests
         var state = State(server, options, type, sourceCodec, colorTransfer);
         var original = command(server, options, state);
         Assert.Contains("qsv", original, StringComparison.Ordinal);
-        var result = CommandRebuilder.Rebuild(server, options, Helper(new WorkerMediaEncoder(serverEncoder, gpu)), WorkerEncodingOptions.For(options, gpu)!, state, original, type);
+        // As the planner builds it: to tone-map there when the source is HDR.
+        var hdr = state.VideoStream.VideoRange != Jellyfin.Data.Enums.VideoRange.SDR;
+        var worker = Helper(new WorkerMediaEncoder(serverEncoder, gpu, tonemap: hdr));
+        var result = CommandRebuilder.Rebuild(server, options, worker, WorkerEncodingOptions.For(options, gpu, tonemap: hdr)!, state, original, type, hdr: WorkerEncodingOptions.RangeFits(state.VideoStream, gpu));
 
         // What Jellyfin builds for the other GPU passes the whole-command check the
         // planner applies: only the GPU's parts differ.
@@ -268,10 +282,57 @@ public class RebuildTests
     }
 
     [Fact]
-    public void HdrSourcesAreNotRebuilt()
+    public void HdrSourcesAreNotRebuiltForAGpuThatDoesNotToneMap()
     {
-        var result = Rebuild(Amd, TranscodingJobType.Hls, HlsCommand, colorTransfer: "smpte2084");
-        Assert.Equal("skipped:hdr", result.Outcome);
+        Assert.Equal("skipped:hdr", Rebuild(Amd, TranscodingJobType.Hls, HlsCommand, colorTransfer: "smpte2084").Outcome);
+        Assert.Equal("skipped:hdr", Rebuild(Nvidia, TranscodingJobType.Hls, HlsCommand, colorTransfer: "smpte2084").Outcome);
+    }
+
+    [Theory]
+    [InlineData("smpte2084")]
+    [InlineData("arib-std-b67")]
+    public void AnHdrHlsTranscodeIsToneMappedWithVulkanOnAGpuThatProvedIt(string transfer)
+    {
+        var result = Rebuild(AmdVulkan, TranscodingJobType.Hls, HlsCommand, colorTransfer: transfer);
+        Assert.Equal("rebuilt", result.Outcome);
+        Assert.Contains("-init_hw_device vulkan=vk@dr", result.Arguments, StringComparison.Ordinal);
+        Assert.Contains("libplacebo=", result.Arguments, StringComparison.Ordinal);
+        Assert.Contains("tonemapping=", result.Arguments, StringComparison.Ordinal);
+        Assert.Contains("-codec:v:0 h264_vaapi", result.Arguments, StringComparison.Ordinal);
+        Assert.True(Hardware.OpensVulkan(ProcessArguments.Split(result.Arguments!)));
+        AssertFor(AmdVulkan, result.Arguments!);
+    }
+
+    [Fact]
+    public void AnHdrProgressiveTranscodeIsToneMappedWithVulkanOnAGpuThatProvedIt()
+    {
+        var result = Rebuild(AmdVulkan, TranscodingJobType.Progressive, Progressive, colorTransfer: "smpte2084");
+        Assert.Equal("rebuilt", result.Outcome);
+        Assert.Contains("libplacebo=", result.Arguments, StringComparison.Ordinal);
+        Assert.Contains("tonemapping=", result.Arguments, StringComparison.Ordinal);
+        AssertFor(AmdVulkan, result.Arguments!);
+    }
+
+    [Fact]
+    public void AnSdrTranscodeKeepsThePlainVaapiPipelineOnAGpuWithVulkan()
+    {
+        Assert.Equal(Rebuild(Amd, TranscodingJobType.Hls, HlsCommand).Arguments, Rebuild(AmdVulkan, TranscodingJobType.Hls, HlsCommand).Arguments);
+        Assert.Equal(Rebuild(Amd, TranscodingJobType.Progressive, Progressive).Arguments, Rebuild(AmdVulkan, TranscodingJobType.Progressive, Progressive).Arguments);
+    }
+
+    [Fact]
+    public void OnlyHdrThatJellyfinToneMapsTheSameWayIsRebuilt()
+    {
+        var hdr10 = new MediaStream { Type = MediaStreamType.Video, Codec = "hevc", BitDepth = 10, ColorPrimaries = "bt2020", ColorTransfer = "smpte2084", ColorSpace = "bt2020nc" };
+        var sdr = new MediaStream { Type = MediaStreamType.Video, Codec = "h264", BitDepth = 8, ColorPrimaries = "bt709", ColorTransfer = "bt709", ColorSpace = "bt709" };
+        var dolbyVision = new MediaStream { Type = MediaStreamType.Video, Codec = "hevc", BitDepth = 10, ColorPrimaries = "bt2020", ColorTransfer = "smpte2084", ColorSpace = "bt2020nc", DvProfile = 5, DvBlSignalCompatibilityId = 0, RpuPresentFlag = 1, BlPresentFlag = 1, DvVersionMajor = 1 };
+        Assert.True(WorkerEncodingOptions.RangeFits(sdr, Amd));
+        Assert.False(WorkerEncodingOptions.RangeFits(hdr10, Amd));
+        Assert.True(WorkerEncodingOptions.RangeFits(hdr10, AmdVulkan));
+        Assert.False(WorkerEncodingOptions.RangeFits(dolbyVision, AmdVulkan));
+
+        // Only an AMD VAAPI GPU's proof counts: Jellyfin tone-maps another way elsewhere.
+        Assert.False(WorkerEncodingOptions.CanTonemap(new GpuInfo { Device = "/dev/nvidia0", Vendor = Hardware.Nvidia, Driver = "nvidia", Api = "nvenc", VulkanTonemapping = true }));
     }
 
     [Fact]
@@ -286,6 +347,9 @@ public class RebuildTests
         Assert.False(options.AllowAv1Encoding);
         Assert.False(options.EnableIntelLowPowerH264HwEncoder);
         Assert.False(options.EnableTonemapping);
+        Assert.False(WorkerEncodingOptions.For(ServerOptions(), AmdVulkan)!.EnableTonemapping);
+        Assert.True(WorkerEncodingOptions.For(ServerOptions(), AmdVulkan, tonemap: true)!.EnableTonemapping);
+        Assert.False(WorkerEncodingOptions.For(ServerOptions(), Amd, tonemap: true)!.EnableTonemapping);
 
         // Unchanged: everything that is not about the GPU.
         var server = ServerOptions();

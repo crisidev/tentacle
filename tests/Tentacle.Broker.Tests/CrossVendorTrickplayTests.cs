@@ -40,9 +40,18 @@ public class CrossVendorTrickplayTests
 
     private static string[] At(string[] argv, string output) => [.. argv[..^1], output];
 
-    private static TentacleNode Node(string name)
+    // The same, tone-mapping an HDR source with Vulkan: Jellyfin's AMD pipeline.
+    private static readonly string[] AmdVulkan =
+    [
+        "-loglevel", "error", "-init_hw_device", "drm=dr:/dev/dri/renderD128", "-init_hw_device", "vaapi=va@dr", "-init_hw_device", "vulkan=vk@dr", "-filter_hw_device", "vk",
+        "-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi", "-i", "file:" + Media, "-map", "0:0", "-an", "-sn",
+        "-vf", "fps=0.1,hwmap=derive_device=drm,format=drm_prime,libplacebo=w=320:h=180:tonemapping=bt.2390,format=vulkan,hwmap=derive_device=vaapi,format=vaapi,hwdownload,format=nv12",
+        "-threads", "1", "-c:v", "mjpeg", "-qscale:v", "4", "-f", "image2", Predicted,
+    ];
+
+    private static TentacleNode Node(string name, bool vulkan = false)
     {
-        var gpu = new GpuInfo { Device = "/dev/dri/renderD128", Vendor = "amd", Api = "vaapi" };
+        var gpu = new GpuInfo { Device = "/dev/dri/renderD128", Vendor = "amd", Api = "vaapi", VulkanTonemapping = vulkan };
         var node = new TentacleNode(new Hello { Node = name, Host = name, Arch = "x64", MaxJobs = 2, MaxBackgroundJobs = 1, Gpu = gpu });
         node.ApplyVerification([], Roots, hardwareOk: false, incompatible: false, foreignHardwareOk: true);
         return node;
@@ -155,6 +164,23 @@ public class CrossVendorTrickplayTests
         Assert.Equal("local", record.Node);
         Assert.DoesNotContain(replies, f => f.Type == FrameType.Placement && f.Read(ProtocolJson.Default.Placement).Refused.Length > 0);
         Assert.Contains("outcome=\"skipped:unavailable\",kind=\"Trickplay\"} 1", await ScrapeAsync(broker), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AVulkanRebuildRunsOnlyWhileItsTentacleStillProvesVulkan()
+    {
+        var broker = BrokerWith(PlacementMode.Active, PlacementMode.Active);
+        var proven = Node("coruscant", vulkan: true);
+        broker.Nodes.Add(proven);
+        broker.NoteTrickplay(proven, [new TrickplayAttempt(Qsv, AmdVulkan)], Temp, shadow: false);
+        Assert.Equal(At(AmdVulkan, Run), broker.MatchTrickplay(At(Qsv, Run))?.Argv);
+
+        // The tentacle came back (same name) without that proof: Jellyfin's own command runs.
+        var again = BrokerWith(PlacementMode.Active, PlacementMode.Active);
+        again.Nodes.Add(Node("coruscant", vulkan: false));
+        again.NoteTrickplay(proven, [new TrickplayAttempt(Qsv, AmdVulkan)], Temp, shadow: false);
+        Assert.Null(again.MatchTrickplay(At(Qsv, Run)));
+        Assert.Contains("outcome=\"skipped:unavailable\",kind=\"Trickplay\"} 1", await ScrapeAsync(again), StringComparison.Ordinal);
     }
 
     [Fact]

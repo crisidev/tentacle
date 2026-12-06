@@ -19,6 +19,9 @@ public sealed class TentacleMetrics
     /// <summary>The state a known tentacle has while not connected.</summary>
     public const string Disconnected = "Disconnected";
 
+    // HDR tone-mapping through Vulkan (GpuInfo.VulkanTonemapping), beside the capabilities.
+    private const string VulkanTonemapping = "tonemap:vulkan";
+
     private static readonly string[] States = [.. Enum.GetNames<NodeState>(), Disconnected];
     private static readonly string[] Modes = Enum.GetNames<PlacementMode>();
 
@@ -100,7 +103,7 @@ public sealed class TentacleMetrics
             new GaugeConfiguration { LabelNames = ["job_id", "node", "kind", "user", "client", "item"] });
         _capability = factory.CreateGauge(
             "tentacle_node_capability",
-            "1 for each thing a tentacle's GPU proved it can do at agent start (encode:h264, decode:hevc10...).",
+            "1 for each thing a tentacle's GPU proved it can do at agent start (encode:h264, decode:hevc10..., tonemap:vulkan).",
             new GaugeConfiguration { LabelNames = ["node", "capability"] });
         _nodeCheck = factory.CreateGauge(
             "tentacle_node_check",
@@ -256,6 +259,8 @@ public sealed class TentacleMetrics
                     _capability.WithLabels(name, capability).Set(gpu?.Capabilities.Contains(capability) == true ? 1 : 0);
                 }
 
+                _capability.WithLabels(name, VulkanTonemapping).Set(gpu?.VulkanTonemapping == true ? 1 : 0);
+
                 if (_info.TryGetValue(name, out var old) && !old.SequenceEqual(info, StringComparer.Ordinal))
                 {
                     _nodeInfo.RemoveLabelled(old);
@@ -371,6 +376,8 @@ public sealed class TentacleMetrics
         {
             _capability.RemoveLabelled(name, capability);
         }
+
+        _capability.RemoveLabelled(name, VulkanTonemapping);
 
         if (_info.Remove(name, out var info))
         {

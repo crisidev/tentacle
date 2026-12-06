@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using Tentacle.Protocol;
 using Xunit;
 
@@ -111,6 +113,36 @@ public class HardwareTests
     }
 
     [Fact]
+    public void TheVulkanProbeIsJellyfinsAmdToneMappingPipeline()
+    {
+        var sample = Hardware.Hdr10SampleArgs("/tmp/hdr10.mkv");
+        Assert.Contains("yuv420p10le", sample);
+        Assert.Contains("smpte2084", sample);
+        Assert.Equal("/tmp/hdr10.mkv", sample[^1]);
+
+        var probe = Hardware.VulkanTonemapProbe("/dev/dri/renderD129", "/tmp/hdr10.mkv");
+        Assert.Equal(
+            "-init_hw_device drm=dr:/dev/dri/renderD129 -init_hw_device vaapi=va@dr -init_hw_device vulkan=vk@dr -filter_hw_device vk -hwaccel vaapi -hwaccel_output_format vaapi -i /tmp/hdr10.mkv",
+            string.Join(' ', probe.SkipWhile(a => a != "-init_hw_device").TakeWhile(a => a != "-vf")));
+        var filters = probe[Array.IndexOf(probe, "-vf") + 1];
+        Assert.Contains("libplacebo=", filters, StringComparison.Ordinal);
+        Assert.Contains("tonemapping=bt.2390", filters, StringComparison.Ordinal);
+        Assert.EndsWith("hwdownload,format=nv12", filters, StringComparison.Ordinal);
+        Assert.True(Hardware.OpensVulkan(probe));
+        Assert.False(Hardware.OpensVulkan(Hardware.DecodeProbe("vaapi", "/dev/dri/renderD128", "/tmp/s.mkv")!));
+        Assert.False(Hardware.OpensVulkan(["-init_hw_device"]));
+    }
+
+    [Fact]
+    public void TheLogLineSaysWhenAGpuToneMapsWithVulkan()
+    {
+        var gpu = new GpuInfo { Device = "/dev/dri/renderD128", Vendor = "amd", Driver = "amdgpu", Api = "vaapi", Capabilities = ["decode:hevc10"], VulkanTonemapping = true };
+        Assert.Contains("decode [hevc10], HDR tone-mapping [vulkan]", GpuProbe.Describe(gpu), StringComparison.Ordinal);
+        gpu.VulkanTonemapping = false;
+        Assert.DoesNotContain("tone-mapping", GpuProbe.Describe(gpu), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void HelloCarriesTheGpu()
     {
         var hello = new Hello { Node = "coruscant", Host = "coruscant", Arch = "x64", DetectOnly = true, Gpu = new GpuInfo { Device = "/dev/dri/renderD128", Vendor = "amd", Api = "vaapi", Capabilities = ["encode:h264"] } };
@@ -118,6 +150,16 @@ public class HardwareTests
         Assert.Equal("amd", back.Gpu!.Vendor);
         Assert.True(back.DetectOnly);
         Assert.Equal(["encode:h264"], back.Gpu.Capabilities);
+        Assert.False(back.Gpu.VulkanTonemapping);
+
+        // Vulkan tone-mapping travels in a field of its own: a server that does not know it
+        // ignores it (an unknown capability would make it drop the GPU).
+        hello.Gpu.VulkanTonemapping = true;
+        var json = System.Text.Encoding.UTF8.GetString(Frame.Json(FrameType.Hello, hello, ProtocolJson.Default.Hello).Payload.Span);
+        Assert.Contains("\"vulkanTonemapping\":true", json, StringComparison.Ordinal);
+        Assert.True(Frame.Json(FrameType.Hello, hello, ProtocolJson.Default.Hello).Read(ProtocolJson.Default.Hello).Gpu!.VulkanTonemapping);
+        hello.Gpu.Driver = "amdgpu";
+        Assert.Null(hello.Gpu.Problem());
 
         // An agent before 0.7 sends none of it.
         var old = Frame.Json(FrameType.Hello, new Hello { Node = "old" }, ProtocolJson.Default.Hello).Read(ProtocolJson.Default.Hello);

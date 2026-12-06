@@ -129,6 +129,7 @@ public class MetricsTests
         Assert.Contains("tentacle_node_slots_used{node=\"tatooine\",class=\"background\"} 0.5", text, StringComparison.Ordinal);
         Assert.Contains("tentacle_node_info{node=\"tatooine\",agent_version=\"0.3.0\",ffmpeg_version=\"8.1.3\",host=\"tatooine\",arch=\"\",vendor=\"none\",gpu=\"\",api=\"none\"} 1", text, StringComparison.Ordinal);
         Assert.Contains("tentacle_node_capability{node=\"tatooine\",capability=\"encode:h264\"} 0", text, StringComparison.Ordinal);
+        Assert.Contains("tentacle_node_capability{node=\"tatooine\",capability=\"tonemap:vulkan\"} 0", text, StringComparison.Ordinal);
         Assert.Contains("tentacle_node_check{node=\"tatooine\",check=\"root:/data\",required=\"false\"} 0", text, StringComparison.Ordinal);
         Assert.Contains("\ntentacle_broker_up 1\n", text, StringComparison.Ordinal); // the HELP text also starts "1 when"
 
